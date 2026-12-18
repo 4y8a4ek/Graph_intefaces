@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -9,20 +11,20 @@ namespace лаб2
     public class GraphControl : UserControl
     {
         private List<SeriesInfo> seriesList = new List<SeriesInfo>();
-
-        private float zoom = 1.0f;
-        private PointF offset = new PointF(0, 0);
-        private bool isPanning = false;
+        private float zoom = 1f;
+        private PointF offset;
+        private bool isPanning;
         private Point lastMousePos;
 
-        private const int AxisMargin = 40;
+        private const int AxisMargin = 48;
         private const int TickLength = 6;
 
         public GraphControl()
         {
-            this.DoubleBuffered = true;
-            this.BackColor = Color.White;
-            this.ResizeRedraw = true;
+            DoubleBuffered = true;
+            BackColor = Color.White;
+            ResizeRedraw = true;
+            TabStop = true;
         }
 
         public void SetData(List<SeriesInfo> series)
@@ -34,195 +36,187 @@ namespace лаб2
 
         private void AutoFit()
         {
-            if (seriesList == null || seriesList.Count == 0 || !seriesList.Any(s => s.Points.Count > 0))
+            var points = seriesList.Where(s => s?.Points != null)
+                .SelectMany(s => s.Points)
+                .Where(p => IsFinite(p.X) && IsFinite(p.Y))
+                .ToList();
+
+            if (points.Count == 0)
             {
-                zoom = 1.0f;
-                offset = new PointF(0, 0);
+                zoom = 1f;
+                offset = new PointF(ClientSize.Width / 2f, ClientSize.Height / 2f);
                 return;
             }
 
-            float minX = float.MaxValue, maxX = float.MinValue;
-            float minY = float.MaxValue, maxY = float.MinValue;
-            foreach (var series in seriesList)
-            {
-                foreach (var pt in series.Points)
-                {
-                    if (pt.X < minX) minX = pt.X;
-                    if (pt.X > maxX) maxX = pt.X;
-                    if (pt.Y < minY) minY = pt.Y;
-                    if (pt.Y > maxY) maxY = pt.Y;
-                }
-            }
+            float minX = points.Min(p => p.X);
+            float maxX = points.Max(p => p.X);
+            float minY = points.Min(p => p.Y);
+            float maxY = points.Max(p => p.Y);
 
-            if (maxX - minX < 0.1f) { minX -= 0.5f; maxX += 0.5f; }
-            if (maxY - minY < 0.1f) { minY -= 0.5f; maxY += 0.5f; }
+            if (Math.Abs(maxX - minX) < 1e-6f) { minX -= 0.5f; maxX += 0.5f; }
+            if (Math.Abs(maxY - minY) < 1e-6f) { minY -= 0.5f; maxY += 0.5f; }
 
-            float dataWidth = maxX - minX;
-            float dataHeight = maxY - minY;
-            float padding = 0.1f;
-            minX -= dataWidth * padding;
-            maxX += dataWidth * padding;
-            minY -= dataHeight * padding;
-            maxY += dataHeight * padding;
-            dataWidth = maxX - minX;
-            dataHeight = maxY - minY;
+            float width = maxX - minX;
+            float height = maxY - minY;
+            minX -= width * 0.08f;
+            maxX += width * 0.08f;
+            minY -= height * 0.08f;
+            maxY += height * 0.08f;
+            width = maxX - minX;
+            height = maxY - minY;
 
-            float clientWidth = this.ClientSize.Width - 2 * AxisMargin;
-            float clientHeight = this.ClientSize.Height - 2 * AxisMargin;
-            float scaleX = clientWidth / dataWidth;
-            float scaleY = clientHeight / dataHeight;
-            zoom = Math.Min(scaleX, scaleY);
+            float clientWidth = Math.Max(1, ClientSize.Width - 2 * AxisMargin);
+            float clientHeight = Math.Max(1, ClientSize.Height - 2 * AxisMargin);
+            zoom = Math.Min(clientWidth / width, clientHeight / height);
+            if (!IsFinite(zoom) || zoom <= 0) zoom = 1f;
 
-            float centerWorldX = (minX + maxX) / 2;
-            float centerWorldY = (minY + maxY) / 2;
-            float screenCenterX = clientWidth / 2 + AxisMargin;
-            float screenCenterY = clientHeight / 2 + AxisMargin;
-            offset.X = screenCenterX - centerWorldX * zoom;
-            offset.Y = screenCenterY - centerWorldY * zoom;
+            float centerX = (minX + maxX) / 2f;
+            float centerY = (minY + maxY) / 2f;
+            offset = new PointF(ClientSize.Width / 2f - centerX * zoom,
+                                ClientSize.Height / 2f + centerY * zoom);
         }
 
-        private PointF WorldToScreen(PointF world)
-        {
-            return new PointF(world.X * zoom + offset.X, -world.Y * zoom + offset.Y);
-        }
+        private static bool IsFinite(float value) =>
+            !float.IsNaN(value) && !float.IsInfinity(value);
 
-        private PointF ScreenToWorld(PointF screen)
-        {
-            return new PointF((screen.X - offset.X) / zoom, -(screen.Y - offset.Y) / zoom);
-        }
+        private PointF WorldToScreen(PointF p) =>
+            new PointF(p.X * zoom + offset.X, -p.Y * zoom + offset.Y);
+
+        private PointF ScreenToWorld(PointF p) =>
+            new PointF((p.X - offset.X) / zoom, -(p.Y - offset.Y) / zoom);
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
             Graphics g = e.Graphics;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.White);
 
-            if (seriesList == null || seriesList.Count == 0)
+            Rectangle plot = new Rectangle(AxisMargin, AxisMargin,
+                Math.Max(1, ClientSize.Width - 2 * AxisMargin),
+                Math.Max(1, ClientSize.Height - 2 * AxisMargin));
+
+            if (!seriesList.Any(s => s?.Points != null && s.Points.Count > 0))
             {
-                g.DrawString("No data", this.Font, Brushes.Gray,
-                    new PointF(this.ClientSize.Width / 2 - 30, this.ClientSize.Height / 2 - 10));
+                TextRenderer.DrawText(g, "Нет данных", Font, ClientRectangle,
+                    Color.Gray, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }
 
-            Rectangle plotRect = new Rectangle(
-                AxisMargin, AxisMargin,
-                this.ClientSize.Width - 2 * AxisMargin,
-                this.ClientSize.Height - 2 * AxisMargin
-            );
+            DrawAxes(g, plot);
 
-            DrawAxes(g, plotRect);
-
-            foreach (var series in seriesList)
+            GraphicsState state = g.Save();
+            g.SetClip(plot);
+            foreach (SeriesInfo series in seriesList)
             {
-                if (series.Points.Count < 2) continue;
-                using (Pen pen = new Pen(series.Color, 2))
+                if (series?.Points == null || series.Points.Count == 0) continue;
+
+                using (var pen = new Pen(series.Color, 2f))
+                using (var brush = new SolidBrush(series.Color))
                 {
-                    PointF prev = WorldToScreen(series.Points[0]);
-                    for (int i = 1; i < series.Points.Count; i++)
+                    PointF? previous = null;
+                    foreach (PointF p in series.Points)
                     {
-                        PointF cur = WorldToScreen(series.Points[i]);
-                        g.DrawLine(pen, prev, cur);
-                        prev = cur;
+                        if (!IsFinite(p.X) || !IsFinite(p.Y))
+                        {
+                            previous = null;
+                            continue;
+                        }
+
+                        PointF screen = WorldToScreen(p);
+                        if (previous.HasValue)
+                            g.DrawLine(pen, previous.Value, screen);
+                        g.FillEllipse(brush, screen.X - 3.5f, screen.Y - 3.5f, 7f, 7f);
+                        previous = screen;
                     }
                 }
             }
-
+            g.Restore(state);
             DrawLegend(g);
         }
 
-        private void DrawAxes(Graphics g, Rectangle plotRect)
+        private void DrawAxes(Graphics g, Rectangle plot)
         {
-            PointF topLeftWorld = ScreenToWorld(new PointF(plotRect.Left, plotRect.Top));
-            PointF bottomRightWorld = ScreenToWorld(new PointF(plotRect.Right, plotRect.Bottom));
-            float minX = topLeftWorld.X;
-            float maxX = bottomRightWorld.X;
-            float minY = bottomRightWorld.Y;
-            float maxY = topLeftWorld.Y;
+            PointF topLeft = ScreenToWorld(new PointF(plot.Left, plot.Top));
+            PointF bottomRight = ScreenToWorld(new PointF(plot.Right, plot.Bottom));
+            float minX = topLeft.X;
+            float maxX = bottomRight.X;
+            float minY = bottomRight.Y;
+            float maxY = topLeft.Y;
 
-            float stepX = CalcStep(minX, maxX, plotRect.Width / 80f);
-            float stepY = CalcStep(minY, maxY, plotRect.Height / 80f);
+            float stepX = CalcStep(minX, maxX, Math.Max(2, plot.Width / 85f));
+            float stepY = CalcStep(minY, maxY, Math.Max(2, plot.Height / 65f));
 
-            using (Pen axisPen = new Pen(Color.Black, 1))
-            using (Pen gridPen = new Pen(Color.LightGray, 1) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash })
-            using (Font labelFont = new Font("Arial", 8))
-            using (StringFormat sf = new StringFormat() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Far })
+            using (var axis = new Pen(Color.Black, 1f))
+            using (var grid = new Pen(Color.Gainsboro, 1f) { DashStyle = DashStyle.Dash })
+            using (var font = new Font("Arial", 8f))
             {
-                float yAxisWorld = 0;
-                if (yAxisWorld < minY || yAxisWorld > maxY) yAxisWorld = minY;
-                PointF yAxisScreen = WorldToScreen(new PointF(0, yAxisWorld));
-                g.DrawLine(axisPen, plotRect.Left, yAxisScreen.Y, plotRect.Right, yAxisScreen.Y);
+                float y0 = Math.Max(minY, Math.Min(maxY, 0));
+                float x0 = Math.Max(minX, Math.Min(maxX, 0));
+                PointF yAxis = WorldToScreen(new PointF(0, y0));
+                PointF xAxis = WorldToScreen(new PointF(x0, 0));
+                g.DrawLine(axis, plot.Left, yAxis.Y, plot.Right, yAxis.Y);
+                g.DrawLine(axis, xAxis.X, plot.Top, xAxis.X, plot.Bottom);
 
-                float xAxisWorld = 0;
-                if (xAxisWorld < minX || xAxisWorld > maxX) xAxisWorld = minX;
-                PointF xAxisScreen = WorldToScreen(new PointF(xAxisWorld, 0));
-                g.DrawLine(axisPen, xAxisScreen.X, plotRect.Top, xAxisScreen.X, plotRect.Bottom);
-
-                float x = stepX * (float)Math.Ceiling(minX / stepX);
-                while (x <= maxX)
+                float firstX = stepX * (float)Math.Ceiling(minX / stepX);
+                int guard = 0;
+                for (float x = firstX; x <= maxX && guard++ < 1000; x += stepX)
                 {
-                    PointF screen = WorldToScreen(new PointF(x, 0));
-                    if (screen.X >= plotRect.Left && screen.X <= plotRect.Right)
-                    {
-                        g.DrawLine(gridPen, screen.X, plotRect.Top, screen.X, plotRect.Bottom);
-                        g.DrawLine(axisPen, screen.X, yAxisScreen.Y - TickLength / 2, screen.X, yAxisScreen.Y + TickLength / 2);
-                        string label = x.ToString("G3");
-                        g.DrawString(label, labelFont, Brushes.Black, screen.X, yAxisScreen.Y + TickLength, sf);
-                    }
-                    x += stepX;
+                    float sx = WorldToScreen(new PointF(x, 0)).X;
+                    g.DrawLine(grid, sx, plot.Top, sx, plot.Bottom);
+                    g.DrawLine(axis, sx, yAxis.Y - TickLength / 2f, sx, yAxis.Y + TickLength / 2f);
+                    string label = x.ToString("G3", CultureInfo.InvariantCulture);
+                    SizeF size = g.MeasureString(label, font);
+                    g.DrawString(label, font, Brushes.Black, sx - size.Width / 2, yAxis.Y + TickLength);
                 }
 
-                float y = stepY * (float)Math.Ceiling(minY / stepY);
-                while (y <= maxY)
+                float firstY = stepY * (float)Math.Ceiling(minY / stepY);
+                guard = 0;
+                for (float y = firstY; y <= maxY && guard++ < 1000; y += stepY)
                 {
-                    PointF screen = WorldToScreen(new PointF(0, y));
-                    if (screen.Y >= plotRect.Top && screen.Y <= plotRect.Bottom)
-                    {
-                        g.DrawLine(gridPen, plotRect.Left, screen.Y, plotRect.Right, screen.Y);
-                        g.DrawLine(axisPen, xAxisScreen.X - TickLength / 2, screen.Y, xAxisScreen.X + TickLength / 2, screen.Y);
-                        string label = y.ToString("G3");
-                        g.DrawString(label, labelFont, Brushes.Black, xAxisScreen.X - TickLength - 2, screen.Y - 6,
-                            new StringFormat() { Alignment = StringAlignment.Far });
-                    }
-                    y += stepY;
+                    float sy = WorldToScreen(new PointF(0, y)).Y;
+                    g.DrawLine(grid, plot.Left, sy, plot.Right, sy);
+                    g.DrawLine(axis, xAxis.X - TickLength / 2f, sy, xAxis.X + TickLength / 2f, sy);
+                    string label = y.ToString("G3", CultureInfo.InvariantCulture);
+                    SizeF size = g.MeasureString(label, font);
+                    g.DrawString(label, font, Brushes.Black, xAxis.X - TickLength - size.Width - 2, sy - size.Height / 2);
                 }
 
-                sf.LineAlignment = StringAlignment.Near;
-                g.DrawString("X", labelFont, Brushes.Black, plotRect.Right - 20, plotRect.Bottom + 10);
-                sf.Alignment = StringAlignment.Far;
-                g.DrawString("Y", labelFont, Brushes.Black, plotRect.Left - 20, plotRect.Top - 10);
+                g.DrawString("X", font, Brushes.Black, plot.Right - 12, plot.Bottom + 8);
+                g.DrawString("Y", font, Brushes.Black, plot.Left - 18, plot.Top - 10);
             }
         }
 
-        private float CalcStep(float min, float max, float desiredTicks)
+        private static float CalcStep(float min, float max, float desiredTicks)
         {
-            float range = max - min;
-            if (range < 0.0001f) return 0.1f;
-            float step = range / desiredTicks;
-            float magnitude = (float)Math.Pow(10, Math.Floor(Math.Log10(step)));
-            float normalized = step / magnitude;
-            if (normalized < 1.5) step = magnitude;
-            else if (normalized < 3.5) step = 2 * magnitude;
-            else if (normalized < 7.5) step = 5 * magnitude;
-            else step = 10 * magnitude;
-            return step;
+            float range = Math.Abs(max - min);
+            if (!IsFinite(range) || range < 1e-6f) return 1f;
+
+            float raw = range / Math.Max(1f, desiredTicks);
+            float magnitude = (float)Math.Pow(10, Math.Floor(Math.Log10(raw)));
+            float normalized = raw / magnitude;
+            if (normalized <= 1f) return magnitude;
+            if (normalized <= 2f) return 2f * magnitude;
+            if (normalized <= 5f) return 5f * magnitude;
+            return 10f * magnitude;
         }
 
         private void DrawLegend(Graphics g)
         {
-            if (seriesList == null || seriesList.Count == 0) return;
-            int legendX = this.ClientSize.Width - 120;
-            int legendY = 20;
-            using (Font font = new Font("Arial", 8))
+            var visible = seriesList.Where(s => s != null && s.Points != null && s.Points.Count > 0).ToList();
+            if (visible.Count == 0) return;
+
+            int x = Math.Max(AxisMargin + 4, ClientSize.Width - 150);
+            int y = AxisMargin / 2;
+            using (var font = new Font("Arial", 8f))
             {
-                foreach (var series in seriesList)
+                foreach (SeriesInfo series in visible)
                 {
-                    using (Pen pen = new Pen(series.Color, 3))
-                    {
-                        g.DrawLine(pen, legendX, legendY + 4, legendX + 15, legendY + 4);
-                        g.DrawString(series.Name, font, Brushes.Black, legendX + 20, legendY);
-                    }
-                    legendY += 18;
+                    using (var pen = new Pen(series.Color, 3f))
+                        g.DrawLine(pen, x, y + 5, x + 18, y + 5);
+                    string name = series.Name ?? "Series";
+                    g.DrawString(name, font, Brushes.Black, x + 23, y);
+                    y += 17;
                 }
             }
         }
@@ -230,64 +224,68 @@ namespace лаб2
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            float factor = 1.0f + (e.Delta > 0 ? 0.1f : -0.1f);
-            if (zoom * factor < 0.01f || zoom * factor > 1000f) return;
-            PointF centerScreen = new PointF(this.ClientSize.Width / 2f, this.ClientSize.Height / 2f);
-            PointF centerWorld = ScreenToWorld(centerScreen);
-            zoom *= factor;
-            offset.X = centerScreen.X - centerWorld.X * zoom;
-            offset.Y = centerScreen.Y - centerWorld.Y * zoom;
+            PointF world = ScreenToWorld(e.Location);
+            float factor = e.Delta > 0 ? 1.15f : 1f / 1.15f;
+            float newZoom = zoom * factor;
+            if (newZoom < 0.01f || newZoom > 10000f) return;
+
+            zoom = newZoom;
+            offset = new PointF(e.X - world.X * zoom, e.Y + world.Y * zoom);
             Invalidate();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Right)
+            Focus();
+            if (e.Button == MouseButtons.Right || e.Button == MouseButtons.Middle)
             {
                 isPanning = true;
                 lastMousePos = e.Location;
-                this.Cursor = Cursors.SizeAll;
+                Cursor = Cursors.SizeAll;
+            }
+            else if (e.Button == MouseButtons.Left && e.Clicks == 2)
+            {
+                AutoFit();
+                Invalidate();
             }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (isPanning)
-            {
-                PointF worldPos = ScreenToWorld(e.Location);
-                PointF worldPrev = ScreenToWorld(lastMousePos);
-                float deltaX = worldPos.X - worldPrev.X;
-                float deltaY = worldPos.Y - worldPrev.Y;
-                // Исправленное смещение:
-                offset.X -= deltaX * zoom;
-                offset.Y += deltaY * zoom;
-                lastMousePos = e.Location;
-                Invalidate();
-            }
+            if (!isPanning) return;
+
+            offset = new PointF(offset.X + e.X - lastMousePos.X,
+                                offset.Y + e.Y - lastMousePos.Y);
+            lastMousePos = e.Location;
+            Invalidate();
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button == MouseButtons.Right)
+            if (e.Button == MouseButtons.Right || e.Button == MouseButtons.Middle)
             {
                 isPanning = false;
-                this.Cursor = Cursors.Default;
+                Cursor = Cursors.Default;
+            }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture)
+            {
+                isPanning = false;
+                Cursor = Cursors.Default;
             }
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            Invalidate();
-        }
-
-        protected override void OnDoubleClick(EventArgs e)
-        {
-            base.OnDoubleClick(e);
-            AutoFit();
+            if (seriesList.Count > 0) AutoFit();
             Invalidate();
         }
     }

@@ -1,288 +1,379 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
-using OfficeOpenXml;
+using System.IO.Compression;
+using System.Xml.Linq;
 
 namespace лаб2
 {
     public partial class Form1 : Form
     {
-        private List<TableData> tables = new List<TableData>();
-        private TableData currentTable = null;
-
-        private Color[] seriesColors = new Color[]
+        private readonly List<TableData> tables = new List<TableData>();
+        private TableData currentTable;
+        private readonly Color[] seriesColors =
         {
-            Color.Red, Color.Blue, Color.Green, Color.Orange,
+            Color.Red, Color.Blue, Color.Green, Color.DarkOrange,
             Color.Purple, Color.Brown, Color.Cyan, Color.Magenta,
             Color.DarkGoldenrod, Color.DarkCyan, Color.Firebrick, Color.HotPink
         };
-        private int colorIndex = 0;
+        private int colorIndex;
 
         public Form1()
         {
-
-
             InitializeComponent();
 
-            dataGridView1.ReadOnly = false;
+            dataGridView1.AutoGenerateColumns = true;
             dataGridView1.AllowUserToAddRows = true;
             dataGridView1.AllowUserToDeleteRows = true;
+            dataGridView1.SelectionMode = DataGridViewSelectionMode.CellSelect;
+            fileListBox.DisplayMember = nameof(TableData.DisplayName);
 
             fileListBox.SelectedIndexChanged += FileListBox_SelectedIndexChanged;
+            dataGridView1.DataError += (s, e) =>
+            {
+                e.ThrowException = false;
+                MessageBox.Show("Введите корректные числовые значения X и Y.",
+                    "Некорректные данные", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            };
 
-            // Создаём таблицу по умолчанию
-            CreateNewTable("Default");
-            currentTable.Points.Add(new Data { X = 0, Y = 0 });
-            currentTable.Points.Add(new Data { X = 1, Y = 1 });
-            currentTable.Points.Add(new Data { X = 2, Y = 4 });
-            currentTable.BindingSource.ResetBindings(false);
-
-            // Обновляем график
+            TableData initial = CreateNewTable("Default");
+            initial.Points.Add(new Data { X = 0, Y = 0 });
+            initial.Points.Add(new Data { X = 1, Y = 1 });
+            initial.Points.Add(new Data { X = 2, Y = 4 });
+            SelectTable(initial);
             UpdateGraph();
         }
 
         private TableData CreateNewTable(string fileName)
         {
-            TableData table = new TableData
+            string uniqueName = fileName;
+            int suffix = 2;
+            while (tables.Any(t => string.Equals(t.FileName, uniqueName, StringComparison.OrdinalIgnoreCase)))
+                uniqueName = $"{fileName} ({suffix++})";
+
+            var table = new TableData
             {
-                FileName = fileName,
-                Points = new List<Data>()
+                FileName = uniqueName,
+                Points = new BindingList<Data>(),
+                Color = seriesColors[colorIndex++ % seriesColors.Length]
             };
-            table.BindingSource = new BindingSource();
-            table.BindingSource.DataSource = table.Points;
-            table.BindingSource.ListChanged += (s, e) => UpdateGraph();
+            table.BindingSource = new BindingSource { DataSource = table.Points };
+            table.BindingSource.ListChanged += Table_ListChanged;
 
             tables.Add(table);
-            fileListBox.Items.Add(fileName);
-            fileListBox.SelectedItem = fileName;
+            fileListBox.Items.Add(table);
+            fileListBox.SelectedItem = table;
             return table;
         }
 
-        private void DeleteTable(TableData table)
+        private void Table_ListChanged(object sender, ListChangedEventArgs e)
         {
-            if (table == null) return;
-            tables.Remove(table);
-            fileListBox.Items.Remove(table.FileName);
-            if (currentTable == table)
-            {
-                currentTable = tables.FirstOrDefault();
-                dataGridView1.DataSource = currentTable?.BindingSource;
-                if (currentTable == null) dataGridView1.DataSource = null;
-            }
-            table.BindingSource.ListChanged -= (s, e) => UpdateGraph();
             UpdateGraph();
+        }
+
+        private void SelectTable(TableData table)
+        {
+            currentTable = table;
+            if (table != null)
+            {
+                fileListBox.SelectedItem = table;
+                dataGridView1.DataSource = table.BindingSource;
+            }
+            else
+            {
+                dataGridView1.DataSource = null;
+            }
         }
 
         private void FileListBox_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (fileListBox.SelectedItem == null) return;
-            string fileName = fileListBox.SelectedItem.ToString();
-            currentTable = tables.FirstOrDefault(t => t.FileName == fileName);
-            if (currentTable != null)
-                dataGridView1.DataSource = currentTable.BindingSource;
-            else
-                dataGridView1.DataSource = null;
+            SelectTable(fileListBox.SelectedItem as TableData);
         }
 
-        // Обновление графика: преобразуем данные всех таблиц в серии для контрола
         private void UpdateGraph()
         {
-            List<SeriesInfo> seriesList = new List<SeriesInfo>();
-            foreach (var table in tables)
+            if (graphControl == null || graphControl.IsDisposed) return;
+
+            var series = tables.Select(table => new SeriesInfo
             {
-                var points = table.Points.Select(p => new PointF((float)p.X, (float)p.Y)).ToList();
-                // Находим цвет (уже сохранён где-то?) – сохраним цвет в таблице
-                // Для этого добавим поле Color в TableData
-                seriesList.Add(new SeriesInfo
-                {
-                    Name = table.FileName,
-                    Color = table.Color,
-                    Points = points
-                });
-            }
-            graphControl.SetData(seriesList);
+                Name = table.FileName,
+                Color = table.Color,
+                Points = table.Points
+                    .Where(p => p != null && IsFinite(p.X) && IsFinite(p.Y))
+                    .Select(p => new PointF((float)p.X, (float)p.Y))
+                    .ToList()
+            }).ToList();
+
+            graphControl.SetData(series);
         }
 
-        // Загрузка файлов (CSV, TXT, XLSX)
-        private void LoadButton_Click(object sender, EventArgs e)
+        private static bool IsFinite(double value)
         {
-            using (OpenFileDialog ofd = new OpenFileDialog())
+            return !double.IsNaN(value) && !double.IsInfinity(value);
+        }
+
+        private static bool TryParseNumber(string value, out double result)
+        {
+            value = (value ?? string.Empty).Trim();
+            return double.TryParse(value, NumberStyles.Float,
+                       CultureInfo.InvariantCulture, out result)
+                   || double.TryParse(value, NumberStyles.Float,
+                       CultureInfo.CurrentCulture, out result)
+                   || double.TryParse(value, NumberStyles.Float,
+                       CultureInfo.GetCultureInfo("ru-RU"), out result);
+        }
+
+        private static bool TryParsePoint(string line, out Data point)
+        {
+            point = null;
+            if (string.IsNullOrWhiteSpace(line)) return false;
+
+            char separator = line.Contains(';') ? ';' :
+                             line.Contains('\t') ? '\t' : ',';
+            string[] parts = line.Split(separator);
+            if (parts.Length != 2) return false;
+
+            if (!TryParseNumber(parts[0], out double x) ||
+                !TryParseNumber(parts[1], out double y) ||
+                !IsFinite(x) || !IsFinite(y))
+                return false;
+
+            point = new Data { X = x, Y = y };
+            return true;
+        }
+
+        private List<Data> ReadTextPoints(string path)
+        {
+            var result = new List<Data>();
+            foreach (string line in File.ReadLines(path))
             {
-                ofd.Multiselect = true;
-                ofd.Filter = "Data files (*.csv;*.txt;*.xlsx)|*.csv;*.txt;*.xlsx|All files (*.*)|*.*";
-                ofd.Title = "Select data files";
-                if (ofd.ShowDialog() == DialogResult.OK)
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0) continue;
+                if (trimmed.StartsWith("X", StringComparison.OrdinalIgnoreCase) &&
+                    trimmed.Contains("Y", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (TryParsePoint(trimmed, out Data point))
+                    result.Add(point);
+            }
+            return result;
+        }
+
+        // Чтение XLSX без сторонних NuGet-пакетов.
+        // Поддерживаются числовые ячейки, shared strings и inline strings.
+        private List<Data> ReadExcelPoints(string path)
+        {
+            var result = new List<Data>();
+            using (var archive = ZipFile.OpenRead(path))
+            {
+                XNamespace main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+                var sheetEntry = archive.GetEntry("xl/worksheets/sheet1.xml");
+                if (sheetEntry == null)
+                    throw new InvalidDataException("В XLSX не найден первый лист (sheet1.xml).");
+
+                var sharedStrings = new List<string>();
+                var stringsEntry = archive.GetEntry("xl/sharedStrings.xml");
+                if (stringsEntry != null)
                 {
-                    foreach (string filePath in ofd.FileNames)
+                    using (var stream = stringsEntry.Open())
                     {
-                        string fileName = Path.GetFileName(filePath);
-                        if (tables.Any(t => t.FileName == fileName))
-                        {
-                            MessageBox.Show($"Table '{fileName}' already loaded. Skipping.");
-                            continue;
-                        }
-
-                        List<Data> points = new List<Data>();
-                        try
-                        {
-                            string ext = Path.GetExtension(filePath).ToLower();
-                            if (ext == ".xlsx")
-                            {
-                                using (var package = new ExcelPackage(new FileInfo(filePath)))
-                                {
-                                    var worksheet = package.Workbook.Worksheets[0];
-                                    int rowCount = worksheet.Dimension.Rows;
-                                    for (int row = 1; row <= rowCount; row++)
-                                    {
-                                        object valX = worksheet.Cells[row, 1].Value;
-                                        object valY = worksheet.Cells[row, 2].Value;
-                                        if (valX != null && valY != null)
-                                        {
-                                            if (double.TryParse(valX.ToString(), out double x) &&
-                                                double.TryParse(valY.ToString(), out double y))
-                                            {
-                                                points.Add(new Data { X = x, Y = y });
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                foreach (string line in File.ReadAllLines(filePath))
-                                {
-                                    if (string.IsNullOrWhiteSpace(line)) continue;
-                                    if (line.StartsWith("X") && line.Contains("Y")) continue;
-                                    var parts = line.Split(',');
-                                    if (parts.Length == 2 &&
-                                        double.TryParse(parts[0], out double x) &&
-                                        double.TryParse(parts[1], out double y))
-                                    {
-                                        points.Add(new Data { X = x, Y = y });
-                                    }
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            MessageBox.Show($"Error reading '{fileName}': {ex.Message}");
-                            continue;
-                        }
-
-                        if (points.Count == 0)
-                        {
-                            MessageBox.Show($"No valid data found in '{fileName}'. Skipping.");
-                            continue;
-                        }
-
-                        var table = CreateNewTable(fileName);
-                        table.Points.AddRange(points);
-                        table.BindingSource.ResetBindings(false);
-                        // Назначаем цвет
-                        table.Color = seriesColors[colorIndex % seriesColors.Length];
-                        colorIndex++;
-                        UpdateGraph();
+                        var stringsDoc = XDocument.Load(stream);
+                        foreach (var item in stringsDoc.Descendants(main + "si"))
+                            sharedStrings.Add(string.Concat(item.Descendants(main + "t").Select(t => t.Value)));
                     }
                 }
+
+                XDocument sheetDoc;
+                using (var stream = sheetEntry.Open()) sheetDoc = XDocument.Load(stream);
+
+                foreach (var row in sheetDoc.Descendants(main + "row"))
+                {
+                    string xText = null;
+                    string yText = null;
+                    foreach (var cell in row.Elements(main + "c"))
+                    {
+                        string reference = (string)cell.Attribute("r") ?? string.Empty;
+                        int column = GetExcelColumnNumber(reference);
+                        if (column != 1 && column != 2) continue;
+
+                        string type = (string)cell.Attribute("t") ?? string.Empty;
+                        string value = cell.Element(main + "v")?.Value;
+                        if (type == "s" && int.TryParse(value, out int sharedIndex) &&
+                            sharedIndex >= 0 && sharedIndex < sharedStrings.Count)
+                            value = sharedStrings[sharedIndex];
+                        else if (type == "inlineStr")
+                            value = string.Concat(cell.Descendants(main + "t").Select(t => t.Value));
+
+                        if (column == 1) xText = value;
+                        else yText = value;
+                    }
+
+                    if (TryParseNumber(xText, out double x) &&
+                        TryParseNumber(yText, out double y) && IsFinite(x) && IsFinite(y))
+                        result.Add(new Data { X = x, Y = y });
+                }
             }
+            return result;
         }
 
-        // Загрузка всех таблиц из единого файла
-        private void LoadAllButton_Click(object sender, EventArgs e)
+        private static int GetExcelColumnNumber(string cellReference)
         {
-            using (OpenFileDialog ofd = new OpenFileDialog())
+            int number = 0;
+            foreach (char ch in cellReference)
             {
-                ofd.Multiselect = false;
-                ofd.Filter = "Data files (*.txt)|*.txt|All files (*.*)|*.*";
-                ofd.Title = "Load all tables from file";
-                if (ofd.ShowDialog() == DialogResult.OK)
+                if (ch < 'A' || ch > 'Z') break;
+                number = number * 26 + (ch - 'A' + 1);
+            }
+            return number;
+        }
+
+        private void LoadButton_Click(object sender, EventArgs e)
+        {
+            using (var dialog = new OpenFileDialog
+            {
+                Multiselect = true,
+                Filter = "Файлы данных (*.csv;*.txt;*.xlsx)|*.csv;*.txt;*.xlsx|CSV (*.csv)|*.csv|Текст (*.txt)|*.txt|Excel (*.xlsx)|*.xlsx|Все файлы (*.*)|*.*",
+                Title = "Загрузить наборы точек"
+            })
+            {
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+
+                int loaded = 0;
+                foreach (string path in dialog.FileNames)
                 {
                     try
                     {
-                        string[] lines = File.ReadAllLines(ofd.FileName);
-                        string currentFileName = null;
-                        List<Data> currentPoints = null;
+                        string extension = Path.GetExtension(path).ToLowerInvariant();
+                        List<Data> points = extension == ".xlsx"
+                            ? ReadExcelPoints(path)
+                            : ReadTextPoints(path);
 
-                        foreach (string line in lines)
+                        if (points.Count == 0)
                         {
-                            if (string.IsNullOrWhiteSpace(line)) continue;
-                            if (line.StartsWith("[") && line.EndsWith("]"))
-                            {
-                                if (currentFileName != null && currentPoints != null && currentPoints.Count > 0)
-                                {
-                                    var table = CreateNewTable(currentFileName);
-                                    table.Points.AddRange(currentPoints);
-                                    table.BindingSource.ResetBindings(false);
-                                    table.Color = seriesColors[colorIndex % seriesColors.Length];
-                                    colorIndex++;
-                                }
-                                currentFileName = line.Substring(1, line.Length - 2);
-                                currentPoints = new List<Data>();
-                            }
-                            else
-                            {
-                                var parts = line.Split(',');
-                                if (parts.Length == 2 &&
-                                    double.TryParse(parts[0], out double x) &&
-                                    double.TryParse(parts[1], out double y))
-                                {
-                                    currentPoints?.Add(new Data { X = x, Y = y });
-                                }
-                            }
+                            MessageBox.Show($"В файле «{Path.GetFileName(path)}» не найдено корректных точек.",
+                                "Нет данных", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            continue;
                         }
-                        if (currentFileName != null && currentPoints != null && currentPoints.Count > 0)
-                        {
-                            var table = CreateNewTable(currentFileName);
-                            table.Points.AddRange(currentPoints);
-                            table.BindingSource.ResetBindings(false);
-                            table.Color = seriesColors[colorIndex % seriesColors.Length];
-                            colorIndex++;
-                        }
-                        UpdateGraph();
-                        MessageBox.Show("All data loaded successfully.");
+
+                        TableData table = CreateNewTable(Path.GetFileName(path));
+                        foreach (Data point in points) table.Points.Add(point);
+                        loaded++;
                     }
                     catch (Exception ex)
                     {
-                        MessageBox.Show($"Error loading: {ex.Message}");
+                        MessageBox.Show($"Не удалось загрузить «{Path.GetFileName(path)}»:\n{ex.Message}",
+                            "Ошибка загрузки", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
+                }
+
+                UpdateGraph();
+                if (loaded > 0)
+                    MessageBox.Show($"Успешно загружено наборов: {loaded}.", "Загрузка завершена",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        private void LoadAllButton_Click(object sender, EventArgs e)
+        {
+            using (var dialog = new OpenFileDialog
+            {
+                Filter = "Текстовые файлы (*.txt)|*.txt|Все файлы (*.*)|*.*",
+                Title = "Загрузить все таблицы"
+            })
+            {
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+
+                try
+                {
+                    string name = null;
+                    var points = new List<Data>();
+                    int loaded = 0;
+
+                    Action commit = () =>
+                    {
+                        if (string.IsNullOrWhiteSpace(name) || points.Count == 0) return;
+                        TableData table = CreateNewTable(name);
+                        foreach (Data point in points) table.Points.Add(point);
+                        loaded++;
+                    };
+
+                    foreach (string rawLine in File.ReadLines(dialog.FileName))
+                    {
+                        string line = rawLine.Trim();
+                        if (line.Length == 0) continue;
+
+                        if (line.StartsWith("[") && line.EndsWith("]") && line.Length > 2)
+                        {
+                            commit();
+                            name = line.Substring(1, line.Length - 2).Trim();
+                            points = new List<Data>();
+                        }
+                        else if (TryParsePoint(line, out Data point))
+                        {
+                            points.Add(point);
+                        }
+                    }
+                    commit();
+                    UpdateGraph();
+
+                    MessageBox.Show($"Загружено таблиц: {loaded}.", "Загрузка завершена",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Ошибка загрузки:\n{ex.Message}", "Ошибка",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
         }
 
-        // Сохранение всех таблиц
         private void SaveButton_Click(object sender, EventArgs e)
         {
             if (tables.Count == 0)
             {
-                MessageBox.Show("No data to save.");
+                MessageBox.Show("Нет данных для сохранения.", "Сохранение",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            using (SaveFileDialog sfd = new SaveFileDialog())
+
+            using (var dialog = new SaveFileDialog
             {
-                sfd.Filter = "Data files (*.txt)|*.txt|All files (*.*)|*.*";
-                sfd.Title = "Save all tables";
-                if (sfd.ShowDialog() == DialogResult.OK)
+                Filter = "Текстовые файлы (*.txt)|*.txt|Все файлы (*.*)|*.*",
+                DefaultExt = "txt",
+                AddExtension = true,
+                Title = "Сохранить все таблицы"
+            })
+            {
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+
+                try
                 {
-                    try
+                    using (var writer = new StreamWriter(dialog.FileName, false))
                     {
-                        using (StreamWriter sw = new StreamWriter(sfd.FileName))
+                        foreach (TableData table in tables)
                         {
-                            foreach (var table in tables)
+                            writer.WriteLine($"[{table.FileName}]");
+                            foreach (Data point in table.Points)
                             {
-                                sw.WriteLine($"[{table.FileName}]");
-                                foreach (var point in table.Points)
-                                    sw.WriteLine($"{point.X},{point.Y}");
+                                writer.WriteLine(
+                                    $"{point.X.ToString("R", CultureInfo.InvariantCulture)},{point.Y.ToString("R", CultureInfo.InvariantCulture)}");
                             }
+                            writer.WriteLine();
                         }
-                        MessageBox.Show("Data saved successfully.");
                     }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show($"Error saving: {ex.Message}");
-                    }
+
+                    MessageBox.Show("Все таблицы успешно сохранены.", "Сохранение",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Ошибка сохранения:\n{ex.Message}", "Ошибка",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
         }
@@ -291,34 +382,55 @@ namespace лаб2
         {
             if (currentTable == null)
             {
-                MessageBox.Show("No file selected.");
+                MessageBox.Show("Сначала выберите таблицу.", "Нет выбранной таблицы",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+
             currentTable.Points.Add(new Data { X = 4, Y = 16 });
-            currentTable.BindingSource.ResetBindings(false);
-            UpdateGraph();
+            int newRowIndex = dataGridView1.AllowUserToAddRows
+                ? dataGridView1.Rows.Count - 2
+                : dataGridView1.Rows.Count - 1;
+            if (newRowIndex >= 0)
+                dataGridView1.CurrentCell = dataGridView1.Rows[newRowIndex].Cells[0];
         }
 
         private void DeleteButton_Click(object sender, EventArgs e)
         {
             if (currentTable == null) return;
-            if (MessageBox.Show($"Delete '{currentTable.FileName}'?", "Confirm", MessageBoxButtons.YesNo) == DialogResult.Yes)
-                DeleteTable(currentTable);
+
+            if (MessageBox.Show($"Удалить набор «{currentTable.FileName}»?", "Подтверждение",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            TableData toDelete = currentTable;
+            toDelete.BindingSource.ListChanged -= Table_ListChanged;
+            tables.Remove(toDelete);
+            fileListBox.Items.Remove(toDelete);
+            currentTable = null;
+
+            if (tables.Count > 0)
+                SelectTable(tables[0]);
+            else
+                dataGridView1.DataSource = null;
+
+            UpdateGraph();
         }
 
-        // Класс для хранения данных таблицы (добавлено поле Color)
-        public class TableData
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            foreach (TableData table in tables)
+                table.BindingSource.ListChanged -= Table_ListChanged;
+            base.OnFormClosed(e);
+        }
+
+        public sealed class TableData
         {
             public string FileName { get; set; }
-            public List<Data> Points { get; set; }
+            public string DisplayName => FileName;
+            public BindingList<Data> Points { get; set; }
             public BindingSource BindingSource { get; set; }
-            public Color Color { get; set; } = Color.Black;
+            public Color Color { get; set; }
         }
-    }
-
-    public class Data
-    {
-        public double X { get; set; }
-        public double Y { get; set; }
     }
 }

@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Windows.Forms;
 
 namespace лаб2
@@ -7,7 +8,7 @@ namespace лаб2
         private System.ComponentModel.IContainer components = null;
         private DataGridView dataGridView1;
         private ListBox fileListBox;
-        private GraphControl graphControl;  // наш контрол
+        private GraphControl graphControl;
         private Button addButton;
         private Button loadButton;
         private Button saveButton;
@@ -17,81 +18,114 @@ namespace лаб2
         private void InitializeComponent()
         {
             components = new System.ComponentModel.Container();
+            Text = "Лабораторная работа №2 — работа с графиками";
+            StartPosition = FormStartPosition.CenterScreen;
+            MinimumSize = new Size(850, 560);
+            ClientSize = new Size(1100, 700);
+            Font = new Font("Segoe UI", 9F);
 
-            this.Text = "Graph with Zoom & Pan";
-            this.Size = new System.Drawing.Size(900, 600);
-            this.StartPosition = FormStartPosition.CenterScreen;
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(10),
+                ColumnCount = 2,
+                RowCount = 1
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58F));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42F));
 
-            // ListBox – список загруженных файлов
-            fileListBox = new ListBox();
-            fileListBox.Location = new System.Drawing.Point(330, 12);
-            fileListBox.Size = new System.Drawing.Size(200, 150);
-            fileListBox.TabIndex = 0;
+            graphControl = new GraphControl { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0) };
+            var graphToolTip = new ToolTip(components);
+            graphToolTip.SetToolTip(graphControl,
+                "Колесо мыши — масштабирование; правая или средняя кнопка — перемещение; двойной щелчок — вписать график.");
+            root.Controls.Add(graphControl, 0, 0);
 
-            // DataGridView – данные выбранного файла
-            dataGridView1 = new DataGridView();
-            dataGridView1.Location = new System.Drawing.Point(540, 12);
-            dataGridView1.Size = new System.Drawing.Size(240, 200);
-            dataGridView1.ReadOnly = false;
-            dataGridView1.AllowUserToAddRows = true;
-            dataGridView1.AllowUserToDeleteRows = true;
-            dataGridView1.TabIndex = 1;
+            var right = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 4,
+                Margin = Padding.Empty
+            };
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 150F));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
+            right.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
 
-            // Кнопка "Add Point"
-            addButton = new Button();
-            addButton.Text = "Add Point (4,16)";
-            addButton.Location = new System.Drawing.Point(540, 220);
-            addButton.Size = new System.Drawing.Size(120, 30);
-            addButton.Click += AddButton_Click;
+            fileListBox = new ListBox
+            {
+                Dock = DockStyle.Fill,
+                IntegralHeight = false,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            right.Controls.Add(fileListBox, 0, 0);
 
-            // Кнопка "Delete Selected"
-            deleteButton = new Button();
-            deleteButton.Text = "Delete Selected";
-            deleteButton.Location = new System.Drawing.Point(670, 220);
-            deleteButton.Size = new System.Drawing.Size(110, 30);
-            deleteButton.Click += DeleteButton_Click;
-
-            // Кнопка "Load File(s)"
-            loadButton = new Button();
-            loadButton.Text = "Load File(s)";
-            loadButton.Location = new System.Drawing.Point(330, 170);
-            loadButton.Size = new System.Drawing.Size(95, 30);
+            var topButtons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            loadButton = MakeButton("Загрузить файлы", 125);
             loadButton.Click += LoadButton_Click;
-
-            // Кнопка "Load All"
-            loadAllButton = new Button();
-            loadAllButton.Text = "Load All";
-            loadAllButton.Location = new System.Drawing.Point(435, 170);
-            loadAllButton.Size = new System.Drawing.Size(95, 30);
+            loadAllButton = MakeButton("Загрузить набор", 125);
             loadAllButton.Click += LoadAllButton_Click;
+            topButtons.Controls.Add(loadButton);
+            topButtons.Controls.Add(loadAllButton);
+            right.Controls.Add(topButtons, 0, 1);
 
-            // Кнопка "Save All"
-            saveButton = new Button();
-            saveButton.Text = "Save All";
-            saveButton.Location = new System.Drawing.Point(330, 210);
-            saveButton.Size = new System.Drawing.Size(200, 30);
+            dataGridView1 = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 0, 8),
+                AutoGenerateColumns = true,
+                AllowUserToAddRows = true,
+                AllowUserToDeleteRows = true,
+                RowHeadersVisible = false,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                BackgroundColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            right.Controls.Add(dataGridView1, 0, 2);
+
+            var bottomButtons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = Padding.Empty
+            };
+            addButton = MakeButton("Добавить (4, 16)", 125);
+            addButton.Click += AddButton_Click;
+            deleteButton = MakeButton("Удалить набор", 120);
+            deleteButton.Click += DeleteButton_Click;
+            saveButton = MakeButton("Сохранить все", 120);
             saveButton.Click += SaveButton_Click;
+            bottomButtons.Controls.Add(addButton);
+            bottomButtons.Controls.Add(deleteButton);
+            bottomButtons.Controls.Add(saveButton);
+            right.Controls.Add(bottomButtons, 0, 3);
 
-            // GraphControl – заменяет Chart
-            graphControl = new GraphControl();
-            graphControl.Location = new System.Drawing.Point(12, 12);
-            graphControl.Size = new System.Drawing.Size(300, 300);
-            graphControl.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            root.Controls.Add(right, 1, 0);
+            Controls.Add(root);
+        }
 
-            // Добавляем все элементы на форму
-            this.Controls.Add(fileListBox);
-            this.Controls.Add(dataGridView1);
-            this.Controls.Add(addButton);
-            this.Controls.Add(deleteButton);
-            this.Controls.Add(loadButton);
-            this.Controls.Add(loadAllButton);
-            this.Controls.Add(saveButton);
-            this.Controls.Add(graphControl);
+        private static Button MakeButton(string text, int width)
+        {
+            return new Button
+            {
+                Text = text,
+                Width = width,
+                Height = 30,
+                Margin = new Padding(0, 0, 6, 4),
+                UseVisualStyleBackColor = true
+            };
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && (components != null))
+            if (disposing && components != null)
                 components.Dispose();
             base.Dispose(disposing);
         }
