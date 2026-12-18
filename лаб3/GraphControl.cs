@@ -26,7 +26,6 @@ namespace лаб3
             this.MouseDown += OnMouseDown;
             this.MouseMove += OnMouseMove;
             this.MouseUp += OnMouseUp;
-            // Вместо MouseDoubleClick используем проверку ClickCount в MouseDown
         }
 
         public void SetData(List<SeriesData> series)
@@ -234,7 +233,6 @@ namespace лаб3
             }
         }
 
-        // === Обработка событий мыши ===
 
         private void OnMouseWheel(object sender, MouseWheelEventArgs e)
         {
@@ -260,7 +258,6 @@ namespace лаб3
             }
             else if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2)
             {
-                // Двойной клик – сброс масштаба
                 AutoFit();
                 InvalidateVisual();
                 e.Handled = true;
